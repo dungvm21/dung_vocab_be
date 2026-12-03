@@ -7,6 +7,10 @@ plugins {
 group = 'com.example'
 version = '0.0.1-SNAPSHOT'
 
+// Pin Testcontainers ABOVE the Boot BOM's 1.19.8 — its old docker-java gets
+// HTTP 400 from the installed Docker Desktop 29 when probing /info.
+ext['testcontainers.version'] = '1.21.3'
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(17)
@@ -55,8 +59,23 @@ dependencies {
     // Tests
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.security:spring-security-test'
+
+    // Testcontainers: real PostgreSQL for integration tests (REQUIRES_NEW,
+    // AFTER_COMMIT listener, Flyway migrations). Version pinned above — see top.
+    testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+    testImplementation 'org.testcontainers:postgresql'
+    testImplementation 'org.testcontainers:junit-jupiter'
+
+    // ArchUnit: architecture rule enforcement (domain purity, hexagonal seams)
+    testImplementation 'com.tngtech.archunit:archunit-junit5:1.3.0'
 }
 
 tasks.named('test') {
     useJUnitPlatform()
+    // Testcontainers ↔ Docker Desktop 29 on this machine:
+    //  - socket lives outside /var/run/docker.sock (Docker Desktop, macOS)
+    //  - Docker 29 rejects the ancient API v1.32 that docker-java defaults
+    //    to (HTTP 400) — pin a version the daemon actually supports.
+    environment 'DOCKER_HOST', "unix://${System.getProperty('user.home')}/.docker/run/docker.sock"
+    environment 'DOCKER_API_VERSION', '1.44'
 }

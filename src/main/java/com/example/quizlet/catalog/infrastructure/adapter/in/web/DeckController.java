@@ -1,0 +1,86 @@
+package com.example.quizlet.catalog.infrastructure.adapter.in.web;
+
+import com.example.quizlet.catalog.application.dto.DeckRequest;
+import com.example.quizlet.catalog.application.dto.DeckResponse;
+import com.example.quizlet.catalog.application.port.in.DeckService;
+import com.example.quizlet.identity.infrastructure.adapter.out.security.UserPrincipal;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
+
+import java.net.URI;
+
+/**
+ * Deck endpoints (inbound web adapter).
+ *
+ * Public (no auth):  GET /api/decks/search, GET /api/decks/{id}
+ * Authenticated:     POST /api/decks, GET /api/decks/me,
+ *                    PUT/DELETE /api/decks/{id}
+ */
+@RestController
+@RequestMapping("/api/decks")
+@RequiredArgsConstructor
+public class DeckController {
+
+    private final DeckService deckService;
+
+    /** Search public decks. Example: /api/decks/search?q=english&category=IELTS */
+    @GetMapping("/search")
+    public ResponseEntity<Page<DeckResponse>> search(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String category,
+            @PageableDefault(size = 20, sort = "id", direction = Sort.Direction.DESC) Pageable pageable) {
+        return ResponseEntity.ok(deckService.searchPublic(q, category, pageable));
+    }
+
+    /** Decks owned by the authenticated user (public and private). */
+    @GetMapping("/me")
+    public ResponseEntity<Page<DeckResponse>> myDecks(
+            @AuthenticationPrincipal UserPrincipal currentUser,
+            @PageableDefault(size = 20, sort = "id", direction = Sort.Direction.DESC) Pageable pageable) {
+        return ResponseEntity.ok(deckService.getMyDecks(currentUser.getUserId(), pageable));
+    }
+
+    /** Single deck — readable if public (anonymous OK), or by its owner. */
+    @GetMapping("/{id}")
+    public ResponseEntity<DeckResponse> getById(@PathVariable Long id,
+                                                @AuthenticationPrincipal UserPrincipal currentUser) {
+        // Public GET: anonymous requests have no principal (null), private decks still hide as 404.
+        Long userId = currentUser != null ? currentUser.getUserId() : null;
+        return ResponseEntity.ok(deckService.getById(id, userId));
+    }
+
+    /** Creates a deck owned by the authenticated user. */
+    @PostMapping
+    public ResponseEntity<DeckResponse> create(@Valid @RequestBody DeckRequest request,
+                                               @AuthenticationPrincipal UserPrincipal currentUser) {
+        DeckResponse created = deckService.create(request, currentUser.getUserId());
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}").buildAndExpand(created.id()).toUri();
+        return ResponseEntity.status(HttpStatus.CREATED).location(location).body(created);
+    }
+
+    /** Full update. Owner only. */
+    @PutMapping("/{id}")
+    public ResponseEntity<DeckResponse> update(@PathVariable Long id,
+                                               @Valid @RequestBody DeckRequest request,
+                                               @AuthenticationPrincipal UserPrincipal currentUser) {
+        return ResponseEntity.ok(deckService.update(id, request, currentUser.getUserId()));
+    }
+
+    /** Delete. Owner only. */
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable Long id,
+                                       @AuthenticationPrincipal UserPrincipal currentUser) {
+        deckService.delete(id, currentUser.getUserId());
+        return ResponseEntity.noContent().build();
+    }
+}
