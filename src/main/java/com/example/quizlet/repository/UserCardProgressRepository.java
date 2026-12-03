@@ -1,5 +1,6 @@
 package com.example.quizlet.repository;
 
+import com.example.quizlet.entity.User;
 import com.example.quizlet.entity.UserCardProgress;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -35,4 +36,11 @@ public interface UserCardProgressRepository extends JpaRepository<UserCardProgre
             where p.user.id = :userId
             """)
     List<Long> findSavedCardIds(@Param("userId") Long userId);
+
+    /** Distinct users holding SRS rows on any of the given cards (deck-deletion snapshot). */
+    @Query("""
+            select distinct p.user from UserCardProgress p
+            where p.card.id in :cardIds
+            """)
+    List<User> findUsersByCardIds(@Param("cardIds") Collection<Long> cardIds);
 }

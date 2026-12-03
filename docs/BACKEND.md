@@ -104,7 +104,11 @@ Cross-cutting:
 src/main/java/com/example/quizlet/
 ├── QuizletFakeApplication.java
 ├── config/
-│   └── SecurityConfig.java        # filter chain, beans, CORS
+│   ├── SecurityConfig.java        # filter chain, beans, CORS
+│   └── AsyncConfig.java           # @EnableAsync (mail listeners run off-thread)
+├── event/
+│   ├── DeckDeletedEvent.java      # published in-tx, handled AFTER_COMMIT
+│   └── DeckDeletedListener.java   # async mail to learners of a deleted deck
 ├── security/
 │   ├── JwtService.java            # sign/parse HS256 tokens
 │   └── JwtAuthenticationFilter.java
@@ -120,6 +124,9 @@ src/main/java/com/example/quizlet/
 │   ├── CardService.java
 │   ├── StudyService.java
 │   ├── ReviewService.java
+│   ├── mail/                      # email contract (transport swapped per env)
+│   │   ├── MailService.java
+│   │   └── impl/LoggingMailService.java   # dev: emails go to the log
 │   └── impl/                      # @Service implementations
 │       ├── AuthServiceImpl.java
 │       ├── DeckServiceImpl.java
@@ -268,6 +275,7 @@ Index: `idx_refresh_user_id (user_id)`. Full mechanics (rotation, reuse detectio
   5. `V5__create_study_attempts_table.sql`
   6. `V6__create_user_card_progress_table.sql`
   7. `V7__create_refresh_tokens_table.sql`
+  8. `V8__add_on_delete_cascade_to_study_fks.sql` — recreates `fk_progress_card`, `fk_attempt_card`, `fk_attempt_deck`, `fk_attempt_selected`, `fk_ucp_card` with `ON DELETE CASCADE` so deck/card deletion sweeps all dependent study rows
 - Never edit an applied migration. Always add a new `V<n>__...sql`.
 - Boot 3.3.4 BOM does **not** manage `spring-boot-starter-flyway` → declare `org.flywaydb:flyway-core` + `flyway-database-postgresql` directly.
 - `baseline-on-migrate=false` (clean dev DB; set true only when adopting Flyway on an existing DB).
@@ -394,7 +402,7 @@ Validation: username 3–50, email valid ≤ 100, password 8–100.
 | GET | `/api/decks/me` | Bearer | Caller's decks (public + private), paged | 200 | 401 |
 | POST | `/api/decks` | Bearer | Create deck owned by caller | 201 + `Location` | 400, 401 |
 | PUT | `/api/decks/{id}` | Bearer | Full update | 200 | 400, 401, 403 (not owner), 404 |
-| DELETE | `/api/decks/{id}` | Bearer | Delete deck + cascade cards | 204 | 401, 403, 404 |
+| DELETE | `/api/decks/{id}` | Bearer | Delete deck; ON DELETE CASCADE removes its cards **and every user's study rows for them** (`card_progress`, `study_attempts`, `user_card_progress`). Distinct learners (any mode, owner excluded) receive a "deck deleted" email after commit | 204 | 401, 403, 404 |
 
 Deck request body:
 
@@ -692,6 +700,9 @@ java -cp build/classes/java/main com.example.quizlet.learning.LearningDemo
 | 14 | Reuse-detection revocation needs `REQUIRES_NEW` | `revokeAllForUser` runs in its own transaction; otherwise the 401 thrown right after rolls it back and the token family survives (caught in e2e) |
 | 15 | Property rename | `app.jwt.expiration-ms` → `app.jwt.access-expiration-ms` when refresh tokens landed; stale key = app fails to start (both keys required) |
 | 16 | Malformed JSON = 400 | `HttpMessageNotReadableException` handled explicitly; generic handler logs stack traces (`@Slf4j`) so 500s are debuggable |
+| 17 | Deck deletion cascade lives in the DB | V8 `ON DELETE CASCADE` on all study FKs; services never hand-delete dependent rows — new tables referencing `cards`/`decks` must follow the same pattern |
+| 18 | Dedup learners by **id**, not entity equality | Snapshot users from 3 different queries → `Set<User>` identity-equals dedups unreliably across managed/detached instances; use `Map<Long, User>` |
+| 19 | Mail after commit, async | `DeckDeletedEvent` published in-tx, `@TransactionalEventListener(AFTER_COMMIT)` + `@Async` — deletion can never be rolled back by mail failure, and mail never fires for a failed delete |
 
 ---
 
