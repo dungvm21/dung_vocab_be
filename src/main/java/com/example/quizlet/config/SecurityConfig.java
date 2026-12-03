@@ -50,6 +50,9 @@ public class SecurityConfig {
                         // Study tracks per-user progress — always needs a JWT.
                         // MUST come before the public GET rule below.
                         .requestMatchers("/api/decks/*/study/**").authenticated()
+                        // "My decks" needs the caller identity — MUST come before
+                        // the public GET rule below, which would otherwise match it.
+                        .requestMatchers(HttpMethod.GET, "/api/decks/me").authenticated()
                         // Anyone (including anonymous) may read public decks & search.
                         .requestMatchers(HttpMethod.GET, "/api/decks/**").permitAll()
                         // Everything else requires a valid JWT.
