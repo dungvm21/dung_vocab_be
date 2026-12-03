@@ -72,112 +72,121 @@ Register/Login ──> Create Deck ──> Add Cards ("hello" → "xin chào")
 
 ## 3. Architecture
 
-Classic layered Spring architecture. Request flows: **Filter → Controller → Service → Repository → DB**, with DTOs at the API boundary.
+**DDD bounded contexts + Hexagonal (Ports & Adapters)**. Four bounded contexts (`identity`, `catalog`, `study`, `review`) plus a small `shared` kernel. Each context follows the same three-layer layout:
+
+- **`domain/`** — pure business model. No Spring, no JPA, no jakarta imports. Entities, value objects, enums, and (review only) a pure strategy service.
+- **`application/`** — use cases. `port/in` = use-case interfaces (controllers depend on these), `port/out` = persistence/infrastructure contracts, `service/` = `@Service` implementations, `dto/` = API + inter-context value records.
+- **`infrastructure/`** — adapters. `adapter/in/web` = REST controllers, `adapter/in/event` = event listeners, `adapter/out/persistence` = JPA entities + Spring Data repositories + mappers implementing the out-ports, `adapter/out/security` = Spring Security integration (identity only), `config/` = context wiring beans.
+
+Request flow (per context):
 
 ```
 HTTP Request
     │
     ▼
-JwtAuthenticationFilter          (extracts Bearer token → SecurityContext)
+JwtAuthenticationFilter          (identity adapter: Bearer token → SecurityContext UserPrincipal)
     │
     ▼
-Controller  (@RestController)    (HTTP mapping, validation @Valid, status codes)
-    │  DTO in / DTO out
+Controller  (infrastructure/adapter/in/web)   (HTTP mapping, @Valid, status codes)
+    │  port/in interface
     ▼
-Service     (@Service)           (business rules, ownership guards, @Transactional)
-    │  Entities
+Application Service (@Service)                (business rules, ownership guards, @Transactional)
+    │  domain model + port/out interfaces
     ▼
-Repository  (Spring Data JPA)    (derived queries + JPQL)
+Persistence Adapter (adapter/out/persistence) (JPA entity ⇄ domain mapper, Spring Data queries)
     │
     ▼
 PostgreSQL  (schema owned by Flyway)
 ```
 
-Cross-cutting:
-- `GlobalExceptionHandler` (`@RestControllerAdvice`) → uniform JSON errors
-- `SecurityConfig` (`@Configuration`) → security filter chain, beans
-- Anonymous requests: `@AuthenticationPrincipal User` resolves to **null** — services must handle it
+Dependency rule (enforced by package structure, see `docs/architecture/dependency-rules.md`):
+
+- `domain` → nothing
+- `application` → `domain` + own ports (+ `shared` exceptions/records)
+- `infrastructure` → `application` + `domain` (never the reverse)
+- **Cross-context**: only via `application/port/in` / `port/out` interfaces and value records — never domain-to-domain imports
+
+Cross-cutting (in `shared/`):
+- `shared/domain/exception/` → `ResourceNotFoundException`, `DuplicateResourceException`, `InvalidCredentialsException`, `AccessDeniedException`
+- `shared/infrastructure/web/GlobalExceptionHandler.java` (`@RestControllerAdvice`) → uniform JSON errors
+- `shared/infrastructure/notification/LoggingMailAdapter.java` → dev mail (prod SMTP swap)
+- `shared/application/port/out/` → `MailService`, `DeckLearner` (cross-context learner snapshot record)
+- `shared/infrastructure/persistence/CardRecordEntity` → read-only cards-table view for study/review readers
+- Security filter chain: `identity/infrastructure/config/SecurityConfig.java`
 
 ### Package layout
 
 ```
 src/main/java/com/example/quizlet/
 ├── QuizletFakeApplication.java
-├── config/
-│   ├── SecurityConfig.java        # filter chain, beans, CORS
-│   └── AsyncConfig.java           # @EnableAsync (mail listeners run off-thread)
-├── event/
-│   ├── DeckDeletedEvent.java      # published in-tx, handled AFTER_COMMIT
-│   └── DeckDeletedListener.java   # async mail to learners of a deleted deck
-├── security/
-│   ├── JwtService.java            # sign/parse HS256 tokens
-│   └── JwtAuthenticationFilter.java
-├── controller/
-│   ├── AuthController.java        # /api/auth/**
-│   ├── DeckController.java        # /api/decks**
-│   ├── CardController.java        # /api/decks/{deckId}/cards**
-│   ├── StudyController.java       # /api/decks/{deckId}/study/**
-│   └── ReviewController.java      # /api/reviews**
-├── service/                       # INTERFACES (controllers depend on these — DIP)
-│   ├── AuthService.java
-│   ├── DeckService.java
-│   ├── CardService.java
-│   ├── StudyService.java
-│   ├── ReviewService.java
-│   ├── mail/                      # email contract (transport swapped per env)
-│   │   ├── MailService.java
-│   │   └── impl/LoggingMailService.java   # dev: emails go to the log
-│   └── impl/                      # @Service implementations
-│       ├── AuthServiceImpl.java
-│       ├── DeckServiceImpl.java
-│       ├── CardServiceImpl.java
-│       ├── StudyServiceImpl.java
-│       └── ReviewServiceImpl.java
-├── srs/                           # SRS algorithm (strategy pattern, pure domain)
-│   ├── ReviewSchedulingPolicy.java    # interface — swap algorithms here
-│   ├── SrsSchedule.java               # immutable scheduling result
-│   └── Sm2SchedulingPolicy.java       # modified SM-2 implementation
-├── repository/
-│   ├── UserRepository.java
-│   ├── DeckRepository.java
-│   ├── CardRepository.java
-│   ├── CardProgressRepository.java
-│   └── UserCardProgressRepository.java
-├── entity/
-│   ├── User.java                  # implements UserDetails
-│   ├── Role.java                  # enum
-│   ├── Deck.java
-│   ├── Card.java
-│   ├── CardProgress.java          # MCQ state machine per user/card
-│   ├── StudyAttempt.java          # MCQ answer history
-│   ├── StudyMode.java
-│   ├── UserCardProgress.java      # SRS state per user/card (dumb holder)
-│   ├── ReviewStatus.java
-│   └── ReviewQuality.java
-├── dto/
-│   ├── auth/    (RegisterRequest, LoginRequest, AuthResponse)
-│   ├── deck/    (DeckRequest, DeckResponse)
-│   ├── card/    (CardRequest, CardResponse)
-│   ├── study/   (QuizResponse, StudyAnswerRequest/Response, DeckProgressResponse, CardProgressResponse)
-│   └── review/  (ReviewRequest, ReviewResponse, DueReviewsResponse, EnrollmentResponse, SavedReviewResponse)
-├── exception/
-│   ├── GlobalExceptionHandler.java
-│   ├── ResourceNotFoundException.java
-│   └── DuplicateResourceException.java
-└── learning/                      # in-memory reference engine (see §9)
-    ├── WordState.java
-    ├── VocabularyCard.java
-    ├── StudySet.java
-    └── LearningDemo.java          # mock execution, has main()
+├── identity/                          # users, auth, refresh tokens
+│   ├── domain/model/                  # User, RefreshToken, Role (pure)
+│   ├── application/
+│   │   ├── dto/                       # RegisterRequest, LoginRequest, AuthResponse
+│   │   ├── port/in/                   # AuthService, RefreshTokenService
+│   │   ├── port/out/                  # UserRepository, RefreshTokenRepository,
+│   │   │                              # TokenIssuer, PasswordHasher, CredentialsVerifier
+│   │   └── service/                   # AuthServiceImpl, RefreshTokenServiceImpl (+ unit tests)
+│   └── infrastructure/
+│       ├── adapter/in/web/            # AuthController (/api/auth/**)
+│       ├── adapter/out/persistence/   # UserEntity, RefreshTokenEntity, mappers, adapters
+│       ├── adapter/out/security/      # UserPrincipal, AppUserDetailsService, JwtService,
+│       │                              # JwtAuthenticationFilter, BCryptPasswordHasher, adapters
+│       └── config/                    # SecurityConfig (filter chain, CORS, beans)
+├── catalog/                           # decks + cards (aggregate: Deck)
+│   ├── domain/model/                  # Deck, Card (pure)
+│   ├── application/
+│   │   ├── dto/                       # DeckRequest/Response, CardRequest/Response, DeckView
+│   │   ├── event/                     # DeckDeletedEvent (in-tx publication record)
+│   │   ├── port/in/                   # DeckService, CardService, DeckAccessPort
+│   │   ├── port/out/                  # DeckRepository, CardRepository,
+│   │   │                              # StudyParticipantReader, ReviewParticipantReader
+│   │   └── service/                   # DeckServiceImpl, CardServiceImpl, DeckAccessServiceImpl
+│   └── infrastructure/
+│       ├── adapter/in/web/            # DeckController, CardController
+│       ├── adapter/in/event/          # DeckDeletedListener (AFTER_COMMIT → mail)
+│       └── adapter/out/persistence/   # DeckEntity, CardEntity, DeckMapper, CardMapper, adapters
+├── study/                             # MCQ learning (state machine)
+│   ├── domain/model/                  # CardProgress, StudyAttempt, StudyMode, WordState (pure)
+│   ├── application/
+│   │   ├── dto/                       # QuizResponse, StudyAnswerRequest/Response, StudyCard, …
+│   │   ├── port/in/                   # StudyService
+│   │   ├── port/out/                  # CardProgressStore, StudyAttemptStore, StudyCardReader
+│   │   └── service/                   # StudyServiceImpl
+│   └── infrastructure/
+│       ├── adapter/in/web/            # StudyController (/api/decks/{id}/study/**)
+│       └── adapter/out/persistence/   # CardProgressEntity, StudyAttemptEntity, ref entities, adapters
+├── review/                            # SRS spaced repetition (SM-2)
+│   ├── domain/
+│   │   ├── model/                     # UserCardProgress, ReviewStatus, ReviewQuality, SrsSchedule
+│   │   └── service/                   # ReviewSchedulingPolicy + Sm2SchedulingPolicy (pure strategy)
+│   ├── application/
+│   │   ├── dto/                       # ReviewRequest/Response, DueReviewsResponse, …
+│   │   ├── port/in/                   # ReviewService
+│   │   ├── port/out/                  # UserCardProgressStore, ReviewCardReader
+│   │   └── service/                   # ReviewServiceImpl
+│   └── infrastructure/
+│       ├── adapter/in/web/            # ReviewController (/api/reviews**)
+│       ├── adapter/out/persistence/   # UserCardProgressEntity, mappers, adapters
+│       └── config/                    # SchedulingPolicyConfig (SM-2 bean wiring)
+├── shared/
+│   ├── application/port/out/          # MailService, DeckLearner
+│   ├── domain/exception/              # the four domain exceptions
+│   └── infrastructure/
+│       ├── config/                    # AsyncConfig (@EnableAsync)
+│       ├── notification/              # LoggingMailAdapter (dev)
+│       ├── persistence/               # CardRecordEntity + JpaCardRecordRepository (read-only)
+│       └── web/                       # GlobalExceptionHandler
+└── (deleted) learning/                # in-memory reference engine — removed in DDD refactor (§9)
 ```
 
 ### SOLID / clean architecture notes
 
-- **DIP**: controllers inject `service/` interfaces, never `*Impl` classes
-- **OCP**: SRS algorithm behind `ReviewSchedulingPolicy` — add `MochiSchedulingPolicy` etc. without touching `ReviewServiceImpl` or persistence
-- **SRP**: one service per feature area; scheduling math isolated from persistence and HTTP
-- **Pure domain**: `Sm2SchedulingPolicy` takes `now` as a parameter (no clock reads) → deterministic unit tests; returns immutable `SrsSchedule`, entity applies it (`applySchedule`)
-- Entity `UserCardProgress` is a dumb state holder — no algorithm code
+- **DIP**: controllers inject `application/port/in` interfaces; services inject `port/out` interfaces — never adapters directly
+- **OCP**: SRS algorithm behind `review.domain.service.ReviewSchedulingPolicy` — the pure `Sm2SchedulingPolicy` is wired by `SchedulingPolicyConfig`; swapping algorithms = new impl + one bean change
+- **SRP**: one aggregate/feature area per service; scheduling math, HTTP mapping, persistence mapping all isolated
+- **Pure domain**: domain classes take `now` as a parameter (no clock reads) → deterministic unit tests; `RefreshToken.revoke()` returns a NEW instance; `Sm2SchedulingPolicy` returns immutable `SrsSchedule`
+- **Hexagonal payoff**: domain tests need no Spring context; persistence is replaceable per port; `learning/` reference package removed (D1) — the domain models *are* the reference now
 
 ---
 
@@ -304,7 +313,9 @@ Client                         Server
   │                      4. isTokenValid(token, userDetails)
   │                      5. set SecurityContext authentication
   │                               │
-  │                    Controller receives @AuthenticationPrincipal User
+  │                    Controller receives @AuthenticationPrincipal UserPrincipal
+  │                    (null on anonymous requests — controllers unwrap .getUserId() defensively
+  │                     on public GET endpoints)
   ◀───────────────────────────────┤
 ```
 
@@ -560,7 +571,7 @@ Repeat step 5 daily. No scoring/persistence yet — see §9.
 
 ## 9. Learning Engine (Spaced-Repetition-Inspired)
 
-Two parts: pure in-memory reference implementation (`learning/` package, `LearningDemo.main()`) and the persisted production flow (`CardProgress` entity + `StudyService`), both using the same state machine rules.
+The MCQ state machine lives directly in the study domain (`study.domain.model.CardProgress`, pure class — unit-tested without Spring) and is driven by the persisted production flow (`StudyService` + `card_progress`/`study_attempts` tables). The former in-memory `learning/` reference package was removed in the DDD refactor (decision D1); the domain model *is* the reference now.
 
 ### 9.1 Word states
 
@@ -580,7 +591,7 @@ NOT_LEARNED ─────────────▶ STILL_LEARNING ───�
      └─ (wrong here: stays, streak stays 0)     demote, streak = 0
 ```
 
-Rules (see `VocabularyCard`):
+Rules (see `study.domain.model.CardProgress`):
 
 | Event | Effect |
 |---|---|
@@ -591,14 +602,16 @@ Rules (see `VocabularyCard`):
 | wrong (any state) | streak → 0; MASTERED **demotes** to STILL_LEARNING; STILL_LEARNING stays; NOT_LEARNED stays |
 | re-master after wrong | needs 2 fresh consecutive corrects |
 
-Constant: `VocabularyCard.MASTERY_THRESHOLD = 2` (raise to 3+ without touching logic).
+Constant: `CardProgress.MASTERY_THRESHOLD = 2` (raise to 3+ without touching logic).
 
-### 9.3 Set-level operations (`StudySet`)
+### 9.3 Set-level operations (now in `StudyServiceImpl`)
 
-- `progressPercent()` = `masteredCount / total * 100` (empty set = 0)
-- `filterByState(WordState)` → words in one state
-- `filterStarred()` → user-bookmarked (difficult) words; `card.toggleStar()`
-- `shuffle()` → randomized card order (prevents position memorization)
+The former `StudySet` reference class is gone; its operations live in the study use cases:
+
+- deck progress percent = `mastered / total * 100` (empty deck = 0)
+- state filter (`?state=`) and starred filter (`?starred=`) narrow the quiz pool
+- star toggle = `card.toggleStar()` on the progress aggregate
+- quiz generation shuffles the (mutable-copied) pool — prevents position memorization
 
 ### 9.4 Persisted production flow (implemented)
 
@@ -609,10 +622,10 @@ Schema (Flyway):
 
 Code:
 
-- `entity/CardProgress` — same `recordCorrect()/recordIncorrect()` transitions as `learning.VocabularyCard`; dirty-checked updates via `save()`
-- `entity/StudyAttempt` + `entity/StudyMode` (`MULTIPLE_CHOICE`, extend + widen V5 CHECK together)
-- `service/StudyService` → `service/impl/StudyServiceImpl` — quiz generation (shuffle mutable list, distractors from same deck), server-side grading, progress stats, star toggle
-- `controller/StudyController` — see §7.4
+- `study.domain.model.CardProgress` — pure aggregate with `recordCorrect()/recordIncorrect()` transitions; persistence adapter maps it to `CardProgressEntity` (dirty-checked updates via `save()`)
+- `study.domain.model.StudyAttempt` + `StudyMode` (`MULTIPLE_CHOICE`, extend + widen V5 CHECK together)
+- `study.application.service.StudyServiceImpl` — quiz generation (shuffle mutable copy, distractors from same deck), server-side grading, progress stats, star toggle
+- `study.infrastructure.adapter.in.web.StudyController` — see §7.4
 
 MCQ design points:
 
@@ -670,9 +683,8 @@ docker compose up -d                     # container quizlet-fake-postgres, volu
 # 3. Verify
 curl http://localhost:8081/api/decks/search
 
-# 4. Run the learning demo (in-memory state machine)
-./gradlew compileJava
-java -cp build/classes/java/main com.example.quizlet.learning.LearningDemo
+# 4. Tests
+./gradlew test                            # 90 unit tests, no Spring context needed
 
 # psql (if needed)
 /opt/homebrew/opt/postgresql@15/bin/psql -h localhost -U postgres -d quizlet_fake
@@ -693,7 +705,7 @@ java -cp build/classes/java/main com.example.quizlet.learning.LearningDemo
 | 7 | Uniform login error | Prevents username/email enumeration |
 | 8 | `open-in-view=false` | Deck cards must be fetched inside `@Transactional` (e.g. `CardService.listByDeck`) |
 | 9 | Lombok `isPublic` | Setter is `setPublic()`, builder method `isPublic()` |
-| 10 | `@AuthenticationPrincipal User` can be null | Anonymous calls to permitted GET endpoints — services must null-check |
+| 10 | `@AuthenticationPrincipal UserPrincipal` can be null | Anonymous calls to permitted GET endpoints (`GET /api/decks/{id}`, `GET /api/decks/{id}/cards`) — controllers unwrap `currentUser != null ? currentUser.getUserId() : null` before calling the service; authenticated-only endpoints need no check |
 | 11 | Anonymous JWT filter behavior | Missing/garbage token → request continues unauthenticated (public GETs still work) |
 | 12 | Cross-deck protection | Cards fetched via `findByIdAndDeckId`; writes guarded by deck ownership |
 | 13 | Legacy `pom.xml` | Present but unused; Gradle is the build system |
@@ -711,6 +723,6 @@ java -cp build/classes/java/main com.example.quizlet.learning.LearningDemo
 1. **Review lists**: "my mistakes in deck X" endpoint over `study_attempts` (schema ready)
 2. **Reverse direction**: term → definition MCQ (`?direction=TERM_TO_DEFINITION`)
 3. **SRS enhancements**: seed NEW cards into due queue, per-deck due filter, review on mobile-optimized batch sizes
-4. **Tests**: started — `StudyServiceImplTest` (15 unit tests: quiz gen, filters, grading, state machine, progress, star; mocks at repo boundaries). Next: same pattern for `ReviewService`/`Sm2SchedulingPolicy`, then `@SpringBootTest` + Testcontainers for repository/security coverage
+4. **Tests**: 90 unit tests green, zero Spring context needed — use-case tests (Auth 8, RefreshToken 10, Deck 5, Study 15, Review 14) mock the out-ports; pure domain tests (`CardProgress` state machine 9, `Sm2SchedulingPolicy` matrix 14, `RefreshToken` lifecycle 5, `Deck` visibility 7, `ReviewQuality` 3). Next: `@SpringBootTest` + Testcontainers for repository/security coverage
 5. **Production hardening**: real `JWT_SECRET` env, restrict CORS origins, HTTPS, rate limiting on `/api/auth/login`
 6. **Optional later**: FLASHCARD/WRITING modes, deck import/export (CSV), admin role features
