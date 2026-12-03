@@ -2,17 +2,27 @@ package com.example.quizlet.service.impl;
 
 import com.example.quizlet.dto.deck.DeckRequest;
 import com.example.quizlet.dto.deck.DeckResponse;
+import com.example.quizlet.entity.Card;
 import com.example.quizlet.entity.Deck;
 import com.example.quizlet.entity.User;
+import com.example.quizlet.event.DeckDeletedEvent;
 import com.example.quizlet.exception.ResourceNotFoundException;
+import com.example.quizlet.repository.CardProgressRepository;
 import com.example.quizlet.repository.DeckRepository;
+import com.example.quizlet.repository.StudyAttemptRepository;
+import com.example.quizlet.repository.UserCardProgressRepository;
 import com.example.quizlet.service.DeckService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Implementation of {@link DeckService}: ownership-guarded CRUD plus public search.
@@ -22,6 +32,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class DeckServiceImpl implements DeckService {
 
     private final DeckRepository deckRepository;
+    private final CardProgressRepository cardProgressRepository;
+    private final StudyAttemptRepository studyAttemptRepository;
+    private final UserCardProgressRepository userCardProgressRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * Creates a deck owned by the currently authenticated user.
@@ -80,12 +94,33 @@ public class DeckServiceImpl implements DeckService {
     }
 
     /**
-     * Deletes a deck (and, via cascade, all of its cards). Owner only.
+     * Deletes a deck (and, via ON DELETE CASCADE, its cards plus every
+     * per-user study record that references them). Owner only.
+     *
+     * Before deleting, snapshots the distinct users who studied this deck
+     * (any mode) and publishes a {@link DeckDeletedEvent}; the notification
+     * listener fires after commit, so a failed delete never sends mail.
      */
     @Transactional
     public void delete(Long id, User currentUser) {
         Deck deck = getOwned(id, currentUser);
+
+        List<Long> cardIds = deck.getCards().stream().map(Card::getId).toList();
+        // Dedup by id — entity equality is not reliable across managed/detached instances.
+        Map<Long, User> learners = new LinkedHashMap<>();
+        studyAttemptRepository.findUsersByDeckId(id).forEach(u -> learners.putIfAbsent(u.getId(), u));
+        if (!cardIds.isEmpty()) {
+            cardProgressRepository.findUsersByCardIds(cardIds).forEach(u -> learners.putIfAbsent(u.getId(), u));
+            userCardProgressRepository.findUsersByCardIds(cardIds).forEach(u -> learners.putIfAbsent(u.getId(), u));
+        }
+        learners.remove(currentUser.getId()); // owner knows — no self-notification
+
         deckRepository.delete(deck);
+
+        if (!learners.isEmpty()) {
+            eventPublisher.publishEvent(new DeckDeletedEvent(
+                    deck.getTitle(), currentUser.getUsername(), List.copyOf(learners.values())));
+        }
     }
 
     /**
