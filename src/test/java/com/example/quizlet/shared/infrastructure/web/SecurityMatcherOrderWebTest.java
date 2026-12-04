@@ -39,11 +39,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   /api/auth/**                      permitAll
  *   /api/decks/&#42;/study/&#42;&#42;         authenticated   (BEFORE public GET rule)
  *   GET /api/decks/me                 authenticated   (BEFORE public GET rule)
+ *   GET /api/decks/favorites          authenticated   (BEFORE public GET rule)
  *   GET /api/decks/&#42;&#42;               permitAll
  *   anyRequest                        authenticated
  *
- * Both /me and /study/* are GETs under /api/decks/** — if the public rule
- * ever moves above them, these tests fail (anon would get 200 instead of 403).
+ * /me, /favorites and /study/* are GETs under /api/decks/** — if the public
+ * rule ever moves above them, these tests fail (anon would get 200 not 403).
  */
 @WebMvcTest({DeckController.class, StudyController.class})
 @Import({SecurityConfig.class, WebTestConfig.class})
@@ -74,12 +75,32 @@ class SecurityMatcherOrderWebTest {
     void me_authenticated_reachesController() throws Exception {
         when(deckService.getMyDecks(eq(7L), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(new DeckResponse(1L, "t", "d", "c",
-                        true, 7L, "user7", Instant.parse("2025-01-01T00:00:00Z"))),
+                        true, 7L, "user7", Instant.parse("2025-01-01T00:00:00Z"), null)),
                         org.springframework.data.domain.PageRequest.of(0, 20), 1));
 
         mockMvc.perform(get("/api/decks/me").with(authentication(auth(7L))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].id").value(1));
+    }
+
+    @Test
+    void favorites_anonymous_403() throws Exception {
+        mockMvc.perform(get("/api/decks/favorites"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void favorites_authenticated_reachesController() throws Exception {
+        // Also pins literal-vs-{id} precedence: /favorites must hit the
+        // favorites use case, not getById(Long.parseLong("favorites")).
+        when(deckService.getFavoriteDecks(eq(7L), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(new DeckResponse(1L, "t", "d", "c",
+                        true, 7L, "user7", Instant.parse("2025-01-01T00:00:00Z"), true)),
+                        org.springframework.data.domain.PageRequest.of(0, 20), 1));
+
+        mockMvc.perform(get("/api/decks/favorites").with(authentication(auth(7L))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].favorited").value(true));
     }
 
     @Test
@@ -100,7 +121,7 @@ class SecurityMatcherOrderWebTest {
 
     @Test
     void search_anonymous_200() throws Exception {
-        when(deckService.searchPublic(isNull(), isNull(), any(Pageable.class)))
+        when(deckService.searchPublic(isNull(), isNull(), isNull(), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(), org.springframework.data.domain.PageRequest.of(0, 20), 0));
 
         mockMvc.perform(get("/api/decks/search"))
@@ -111,7 +132,7 @@ class SecurityMatcherOrderWebTest {
     void getPublicDeck_anonymous_200() throws Exception {
         when(deckService.getById(eq(42L), isNull()))
                 .thenReturn(new DeckResponse(42L, "Public", "d", "c", true,
-                        7L, "user7", Instant.parse("2025-01-01T00:00:00Z")));
+                        7L, "user7", Instant.parse("2025-01-01T00:00:00Z"), null));
 
         mockMvc.perform(get("/api/decks/42"))
                 .andExpect(status().isOk())

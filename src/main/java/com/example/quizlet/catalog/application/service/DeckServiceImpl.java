@@ -2,8 +2,10 @@ package com.example.quizlet.catalog.application.service;
 
 import com.example.quizlet.catalog.application.dto.DeckRequest;
 import com.example.quizlet.catalog.application.dto.DeckResponse;
+import com.example.quizlet.catalog.application.dto.FavoriteDeckResponse;
 import com.example.quizlet.catalog.application.event.DeckDeletedEvent;
 import com.example.quizlet.catalog.application.port.in.DeckService;
+import com.example.quizlet.catalog.application.port.out.DeckFavoriteStore;
 import com.example.quizlet.catalog.application.port.out.DeckRepository;
 import com.example.quizlet.catalog.application.port.out.ReviewParticipantReader;
 import com.example.quizlet.catalog.application.port.out.StudyParticipantReader;
@@ -20,9 +22,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Implementation of the {@link DeckService} use cases: ownership-guarded CRUD
@@ -34,6 +38,7 @@ import java.util.Map;
 public class DeckServiceImpl implements DeckService {
 
     private final DeckRepository deckRepository;
+    private final DeckFavoriteStore favoriteStore;
     private final StudyParticipantReader studyParticipantReader;
     private final ReviewParticipantReader reviewParticipantReader;
     private final ApplicationEventPublisher eventPublisher;
@@ -44,10 +49,10 @@ public class DeckServiceImpl implements DeckService {
      */
     @Override
     @Transactional(readOnly = true)
-    public Page<DeckResponse> searchPublic(String query, String category, Pageable pageable) {
+    public Page<DeckResponse> searchPublic(Long userId, String query, String category, Pageable pageable) {
         String q = normalize(query);
         String cat = normalize(category);
-        return deckRepository.searchPublicDecks(q, cat, pageable).map(DeckResponse::from);
+        return withFavorites(deckRepository.searchPublicDecks(q, cat, pageable), userId);
     }
 
     /**
@@ -56,8 +61,7 @@ public class DeckServiceImpl implements DeckService {
     @Override
     @Transactional(readOnly = true)
     public Page<DeckResponse> getMyDecks(Long userId, Pageable pageable) {
-        return deckRepository.findByCreatorIdOrderByIdDesc(userId, pageable)
-                .map(DeckResponse::from);
+        return withFavorites(deckRepository.findByCreatorIdOrderByIdDesc(userId, pageable), userId);
     }
 
     /**
@@ -66,7 +70,11 @@ public class DeckServiceImpl implements DeckService {
     @Override
     @Transactional(readOnly = true)
     public DeckResponse getById(Long id, Long userId) {
-        return DeckResponse.from(loadViewable(id, userId));
+        Deck deck = loadViewable(id, userId);
+        Boolean favorited = userId != null
+                ? favoriteStore.existsByUserIdAndDeckId(userId, id)
+                : null;
+        return DeckResponse.from(deck, favorited);
     }
 
     /**
@@ -125,6 +133,47 @@ public class DeckServiceImpl implements DeckService {
             eventPublisher.publishEvent(new DeckDeletedEvent(
                     deck.getTitle(), deck.getCreatorUsername(), List.copyOf(learners.values())));
         }
+    }
+
+    /**
+     * Bookmarks/unbookmarks a viewable deck for the caller; returns the state
+     * after the toggle. Hidden private decks look like 404s.
+     */
+    @Override
+    @Transactional
+    public FavoriteDeckResponse toggleFavorite(Long deckId, Long userId) {
+        Deck deck = loadViewable(deckId, userId);
+        boolean favorited;
+        if (favoriteStore.existsByUserIdAndDeckId(userId, deckId)) {
+            favoriteStore.delete(userId, deckId);
+            favorited = false;
+        } else {
+            favoriteStore.save(userId, deckId);
+            favorited = true;
+        }
+        return new FavoriteDeckResponse(deck.getId(), favorited);
+    }
+
+    /**
+     * Decks the caller has favorited, most recently favorited first.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Page<DeckResponse> getFavoriteDecks(Long userId, Pageable pageable) {
+        return favoriteStore.findFavoriteDecks(userId, pageable)
+                .map(deck -> DeckResponse.from(deck, true));
+    }
+
+    /**
+     * Maps a page of decks, enriching each with the caller's favorited flag
+     * via a single batched query. Anonymous callers (null userId) get no flag.
+     */
+    private Page<DeckResponse> withFavorites(Page<Deck> decks, Long userId) {
+        if (userId == null) {
+            return decks.map(DeckResponse::from);
+        }
+        Set<Long> favoriteIds = new HashSet<>(favoriteStore.findFavoriteDeckIds(userId));
+        return decks.map(deck -> DeckResponse.from(deck, favoriteIds.contains(deck.getId())));
     }
 
     // ---- Guards (same semantics as before: hidden private decks look like 404s) ----

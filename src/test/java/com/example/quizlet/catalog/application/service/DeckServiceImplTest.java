@@ -1,6 +1,9 @@
 package com.example.quizlet.catalog.application.service;
 
+import com.example.quizlet.catalog.application.dto.DeckResponse;
+import com.example.quizlet.catalog.application.dto.FavoriteDeckResponse;
 import com.example.quizlet.catalog.application.event.DeckDeletedEvent;
+import com.example.quizlet.catalog.application.port.out.DeckFavoriteStore;
 import com.example.quizlet.catalog.application.port.out.DeckRepository;
 import com.example.quizlet.catalog.application.port.out.ReviewParticipantReader;
 import com.example.quizlet.catalog.application.port.out.StudyParticipantReader;
@@ -17,6 +20,9 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,8 +32,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -45,6 +53,8 @@ class DeckServiceImplTest {
 
     @Mock
     private DeckRepository deckRepository;
+    @Mock
+    private DeckFavoriteStore favoriteStore;
     @Mock
     private StudyParticipantReader studyParticipantReader;
     @Mock
@@ -140,7 +150,124 @@ class DeckServiceImplTest {
                 .containsExactly(LEARNER_ID);
     }
 
+    // ---------- favorites ----------
+
+    private static final Pageable PAGEABLE = PageRequest.of(0, 20);
+
+    @Test
+    @DisplayName("toggleFavorite: not yet favorited → save called, favorited=true")
+    void toggleFavoriteAdds() {
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.of(publicDeck()));
+        when(favoriteStore.existsByUserIdAndDeckId(LEARNER_ID, DECK_ID)).thenReturn(false);
+
+        FavoriteDeckResponse response = service.toggleFavorite(DECK_ID, LEARNER_ID);
+
+        assertThat(response.deckId()).isEqualTo(DECK_ID);
+        assertThat(response.favorited()).isTrue();
+        verify(favoriteStore).save(LEARNER_ID, DECK_ID);
+        verify(favoriteStore, never()).delete(LEARNER_ID, DECK_ID);
+    }
+
+    @Test
+    @DisplayName("toggleFavorite: already favorited → delete called, favorited=false")
+    void toggleFavoriteRemoves() {
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.of(publicDeck()));
+        when(favoriteStore.existsByUserIdAndDeckId(LEARNER_ID, DECK_ID)).thenReturn(true);
+
+        FavoriteDeckResponse response = service.toggleFavorite(DECK_ID, LEARNER_ID);
+
+        assertThat(response.favorited()).isFalse();
+        verify(favoriteStore).delete(LEARNER_ID, DECK_ID);
+        verify(favoriteStore, never()).save(LEARNER_ID, DECK_ID);
+    }
+
+    @Test
+    @DisplayName("toggleFavorite: hidden private deck of another user → 404, store untouched")
+    void toggleFavoriteHiddenDeck404() {
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.of(deck("owner")));
+
+        assertThatThrownBy(() -> service.toggleFavorite(DECK_ID, LEARNER_ID))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verifyNoInteractions(favoriteStore);
+    }
+
+    @Test
+    @DisplayName("getFavoriteDecks: maps every deck with favorited=true")
+    void getFavoriteDecksMapsFavoritedTrue() {
+        when(favoriteStore.findFavoriteDecks(LEARNER_ID, PAGEABLE))
+                .thenReturn(new PageImpl<>(List.of(publicDeck()), PAGEABLE, 1));
+
+        List<DeckResponse> content = service.getFavoriteDecks(LEARNER_ID, PAGEABLE).getContent();
+
+        assertThat(content).hasSize(1);
+        assertThat(content.get(0).id()).isEqualTo(DECK_ID);
+        assertThat(content.get(0).favorited()).isTrue();
+    }
+
+    @Test
+    @DisplayName("searchPublic: authenticated → one batched id query flags favorites")
+    void searchPublicEnrichesFavoritesForAuthenticated() {
+        Deck favorited = publicDeck();
+        Deck notFavorited = Deck.builder().id(11L).title("Other").creatorId(OWNER_ID)
+                .creatorUsername("owner").isPublic(true).build();
+        when(deckRepository.searchPublicDecks(isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(favorited, notFavorited), PAGEABLE, 2));
+        when(favoriteStore.findFavoriteDeckIds(LEARNER_ID)).thenReturn(List.of(DECK_ID));
+
+        List<DeckResponse> content = service.searchPublic(LEARNER_ID, null, null, PAGEABLE).getContent();
+
+        assertThat(content).extracting(DeckResponse::favorited)
+                .containsExactly(true, false);
+        verify(favoriteStore).findFavoriteDeckIds(LEARNER_ID);
+    }
+
+    @Test
+    @DisplayName("searchPublic: anonymous → favorited flags null, no store call")
+    void searchPublicAnonymousSkipsEnrichment() {
+        when(deckRepository.searchPublicDecks(isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(publicDeck()), PAGEABLE, 1));
+
+        List<DeckResponse> content = service.searchPublic(null, null, null, PAGEABLE).getContent();
+
+        assertThat(content).hasSize(1);
+        assertThat(content.get(0).favorited()).isNull();
+        verifyNoInteractions(favoriteStore);
+    }
+
+    @Test
+    @DisplayName("getById: authenticated → favorited flag from exists check")
+    void getByIdAuthenticatedCarriesFavoritedFlag() {
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.of(publicDeck()));
+        when(favoriteStore.existsByUserIdAndDeckId(LEARNER_ID, DECK_ID)).thenReturn(true);
+
+        DeckResponse response = service.getById(DECK_ID, LEARNER_ID);
+
+        assertThat(response.favorited()).isTrue();
+    }
+
+    @Test
+    @DisplayName("getById: anonymous → favorited flag null, no store call")
+    void getByIdAnonymousFavoritedNull() {
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.of(publicDeck()));
+
+        DeckResponse response = service.getById(DECK_ID, null);
+
+        assertThat(response.favorited()).isNull();
+        verifyNoInteractions(favoriteStore);
+    }
+
     // ---------- helpers ----------
+
+    private Deck publicDeck() {
+        return Deck.builder()
+                .id(DECK_ID)
+                .title("Animals")
+                .creatorId(OWNER_ID)
+                .creatorUsername("owner")
+                .isPublic(true)
+                .cards(new ArrayList<>())
+                .build();
+    }
 
     private Deck deck(String ownerUsername, Card... cards) {
         return Deck.builder()

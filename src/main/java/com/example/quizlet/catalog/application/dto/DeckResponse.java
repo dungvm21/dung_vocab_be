@@ -16,9 +16,15 @@ public record DeckResponse(
         boolean isPublic,
         Long creatorId,
         String creatorUsername,
-        Instant createdAt
+        Instant createdAt,
+        /** Whether the caller has favorited this deck; null for anonymous callers. */
+        Boolean favorited
 ) {
     public static DeckResponse from(Deck deck) {
+        return from(deck, null);
+    }
+
+    public static DeckResponse from(Deck deck, Boolean favorited) {
         return new DeckResponse(
                 deck.getId(),
                 deck.getTitle(),
@@ -27,7 +33,8 @@ public record DeckResponse(
                 deck.isPublic(),
                 deck.getCreatorId(),
                 deck.getCreatorUsername(),
-                deck.getCreatedAt()
+                deck.getCreatedAt(),
+                favorited
         );
     }
 }

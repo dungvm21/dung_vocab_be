@@ -1,6 +1,7 @@
 package com.example.quizlet.catalog.infrastructure.adapter.in.web;
 
 import com.example.quizlet.catalog.application.dto.DeckResponse;
+import com.example.quizlet.catalog.application.dto.FavoriteDeckResponse;
 import com.example.quizlet.catalog.application.port.in.DeckService;
 import com.example.quizlet.identity.infrastructure.adapter.out.security.AppUserDetailsService;
 import com.example.quizlet.identity.infrastructure.adapter.out.security.JwtService;
@@ -54,7 +55,7 @@ class DeckControllerWebTest {
 
     private static DeckResponse deck(long id, String title, boolean isPublic) {
         return new DeckResponse(id, title, "desc", "test", isPublic, 7L,
-                "user7", Instant.parse("2025-01-01T00:00:00Z"));
+                "user7", Instant.parse("2025-01-01T00:00:00Z"), null);
     }
 
     @Test
@@ -134,8 +135,8 @@ class DeckControllerWebTest {
     }
 
     @Test
-    void search_anon_200_pageJsonShape() throws Exception {
-        when(deckService.searchPublic(eq("smoke"), isNull(), any(Pageable.class)))
+    void search_anon_200_pageJsonShape_favoritedAbsent() throws Exception {
+        when(deckService.searchPublic(isNull(), eq("smoke"), isNull(), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(deck(42L, "Smoke Deck", true)),
                         PageRequest.of(0, 20), 1));
 
@@ -144,6 +145,7 @@ class DeckControllerWebTest {
                 .andExpect(jsonPath("$.content[0].id").value(42))
                 .andExpect(jsonPath("$.content[0].title").value("Smoke Deck"))
                 .andExpect(jsonPath("$.content[0].isPublic").value(true))
+                .andExpect(jsonPath("$.content[0].favorited").doesNotExist())
                 .andExpect(jsonPath("$.totalElements").value(1));
     }
 
@@ -210,5 +212,80 @@ class DeckControllerWebTest {
         mockMvc.perform(delete("/api/decks/42").with(authentication(auth(9L))).with(csrf()))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403));
+    }
+
+    // ---------- favorites ----------
+
+    @Test
+    void search_authenticated_favoritedFlagPresent() throws Exception {
+        when(deckService.searchPublic(eq(7L), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(
+                        new DeckResponse(42L, "Fav", "d", "c", true, 7L, "user7",
+                                Instant.parse("2025-01-01T00:00:00Z"), true)),
+                        PageRequest.of(0, 20), 1));
+
+        mockMvc.perform(get("/api/decks/search").with(authentication(auth(7L))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].favorited").value(true));
+    }
+
+    @Test
+    void toggleFavorite_anon_403() throws Exception {
+        mockMvc.perform(post("/api/decks/42/favorite").with(csrf()))
+                .andExpect(status().isForbidden())
+                .andExpect(content().string(""));
+    }
+
+    @Test
+    void toggleFavorite_200_stateJson() throws Exception {
+        when(deckService.toggleFavorite(42L, 7L)).thenReturn(new FavoriteDeckResponse(42L, true));
+
+        mockMvc.perform(post("/api/decks/42/favorite").with(authentication(auth(7L))).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deckId").value(42))
+                .andExpect(jsonPath("$.favorited").value(true));
+    }
+
+    @Test
+    void toggleFavorite_hiddenDeck_404() throws Exception {
+        when(deckService.toggleFavorite(43L, 7L)).thenThrow(new ResourceNotFoundException("Deck not found"));
+
+        mockMvc.perform(post("/api/decks/43/favorite").with(authentication(auth(7L))).with(csrf()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+    }
+
+    @Test
+    void favorites_anon_403_blockedBeforeController() throws Exception {
+        mockMvc.perform(get("/api/decks/favorites"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().string(""));
+    }
+
+    @Test
+    void favorites_200_pageJsonShape_favoritedTrue() throws Exception {
+        when(deckService.getFavoriteDecks(eq(7L), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(
+                        new DeckResponse(42L, "Fav Deck", "d", "c", true, 9L, "user9",
+                                Instant.parse("2025-01-01T00:00:00Z"), true)),
+                        PageRequest.of(0, 20), 1));
+
+        mockMvc.perform(get("/api/decks/favorites").with(authentication(auth(7L))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(42))
+                .andExpect(jsonPath("$.content[0].title").value("Fav Deck"))
+                .andExpect(jsonPath("$.content[0].favorited").value(true))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    void getById_authenticated_favoritedFlagPresent() throws Exception {
+        when(deckService.getById(eq(42L), eq(7L)))
+                .thenReturn(new DeckResponse(42L, "Public Deck", "d", "c", true, 9L, "user9",
+                        Instant.parse("2025-01-01T00:00:00Z"), true));
+
+        mockMvc.perform(get("/api/decks/42").with(authentication(auth(7L))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorited").value(true));
     }
 }

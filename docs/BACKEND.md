@@ -285,6 +285,8 @@ Index: `idx_refresh_user_id (user_id)`. Full mechanics (rotation, reuse detectio
   6. `V6__create_user_card_progress_table.sql`
   7. `V7__create_refresh_tokens_table.sql`
   8. `V8__add_on_delete_cascade_to_study_fks.sql` — recreates `fk_progress_card`, `fk_attempt_card`, `fk_attempt_deck`, `fk_attempt_selected`, `fk_ucp_card` with `ON DELETE CASCADE` so deck/card deletion sweeps all dependent study rows
+  9. `V9__seed_starter_decks.sql` — seeds starter decks + cards for new users in public mode
+  10. `V10__create_deck_favorites.sql` — per-user deck bookmarks (`deck_favorites`, UNIQUE (user_id, deck_id), ON DELETE CASCADE on user + deck)
 - Never edit an applied migration. Always add a new `V<n>__...sql`.
 - Boot 3.3.4 BOM does **not** manage `spring-boot-starter-flyway` → declare `org.flywaydb:flyway-core` + `flyway-database-postgresql` directly.
 - `baseline-on-migrate=false` (clean dev DB; set true only when adopting Flyway on an existing DB).
@@ -329,7 +331,7 @@ Client                         Server
 | `permitAll` | `/api/auth/**` (register, login, refresh, logout) |
 | `authenticated` | `/api/decks/*/study/**` — must precede the GET rule below (first match wins) |
 | `permitAll` (GET only) | `/api/decks/**` — public deck reads, search, card lists |
-| `authenticated` | everything else (deck/card writes, `/api/decks/me`, `/api/reviews/**`) |
+| `authenticated` | everything else (deck/card writes, `/api/decks/me`, `/api/decks/favorites`, `/api/reviews/**`) |
 
 ### Service-layer authorization (second gate)
 
@@ -411,6 +413,8 @@ Validation: username 3–50, email valid ≤ 100, password 8–100.
 | GET | `/api/decks/search?q=&category=&page=&size=` | none | Search **public** decks; `q` matches title/category (case-insensitive contains); `category` exact (case-insensitive); blank = no filter; paged (`sort=id,desc` default) | 200 | — |
 | GET | `/api/decks/{id}` | none | Deck detail — public, or owned by caller | 200 | 404 (missing **or** private non-owned) |
 | GET | `/api/decks/me` | Bearer | Caller's decks (public + private), paged | 200 | 401 |
+| GET | `/api/decks/favorites` | Bearer | Caller's favorited decks, most recently favorited first, paged | 200 | 401 |
+| POST | `/api/decks/{id}/favorite` | Bearer | Toggle favorite on a **viewable** deck (public or own); returns `{ deckId, favorited }` — state after the toggle. Idempotent row-level storage (`deck_favorites`, V10); foreign private deck hides as 404 | 200 | 401, 404 |
 | POST | `/api/decks` | Bearer | Create deck owned by caller | 201 + `Location` | 400, 401 |
 | PUT | `/api/decks/{id}` | Bearer | Full update | 200 | 400, 401, 403 (not owner), 404 |
 | DELETE | `/api/decks/{id}` | Bearer | Delete deck; ON DELETE CASCADE removes its cards **and every user's study rows for them** (`card_progress`, `study_attempts`, `user_card_progress`). Distinct learners (any mode, owner excluded) receive a "deck deleted" email after commit | 204 | 401, 403, 404 |
@@ -421,7 +425,7 @@ Deck request body:
 { "title": "English Basics", "description": "Daily words", "category": "General", "isPublic": true }
 ```
 
-Deck response: `{ id, title, description, category, isPublic, creatorId, creatorUsername, createdAt }`
+Deck response: `{ id, title, description, category, isPublic, creatorId, creatorUsername, createdAt }` plus `"favorited"` — whether the **caller** has favorited the deck. Present (true/false) on all deck lists and deck detail responses for authenticated callers (one batched favorites query per page); **absent** for anonymous callers (field omitted).
 
 ### 7.3 Cards — `/api/decks/{deckId}/cards`
 
@@ -484,7 +488,7 @@ Answer request/response:
   "deckProgress": { "total": 4, "mastered": 0, "stillLearning": 1, "notLearned": 3, "percent": 0.0 } }
 ```
 
-Note: `/api/decks/*/study/**` requires a JWT and is matched **before** the public `GET /api/decks/**` rule in SecurityConfig.
+Note: `/api/decks/*/study/**` requires a JWT and is matched **before** the public `GET /api/decks/**` rule in SecurityConfig. Same applies to `GET /api/decks/me` and `GET /api/decks/favorites` (both authenticated, both matched before the public GET rule; the literal `/favorites` also beats the `/{id}` mapping, so it never parses as a deck id).
 
 ### 7.5 SRS Reviews — `/api/reviews` (all authenticated)
 

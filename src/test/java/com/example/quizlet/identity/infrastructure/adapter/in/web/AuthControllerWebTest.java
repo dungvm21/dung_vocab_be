@@ -94,8 +94,11 @@ class AuthControllerWebTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("Bad Request"))
+                // Blank username violates BOTH @NotBlank and @Size — the errors map
+                // (putIfAbsent) keeps an arbitrary one of the two, so assert the
+                // prefix and the field only, not the exact message.
                 .andExpect(jsonPath("$.message").value(
-                        "Validation failed: {username=must not be blank}"))
+                        org.hamcrest.Matchers.startsWith("Validation failed: {username=")))
                 .andExpect(jsonPath("$.path").value("/api/auth/register"));
     }
 
