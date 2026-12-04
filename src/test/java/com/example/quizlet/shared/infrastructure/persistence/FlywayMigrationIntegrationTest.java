@@ -9,7 +9,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Flyway V1–V8 applied cleanly to a virgin PostgreSQL database AND
+ * Flyway V1–V9 applied cleanly to a virgin PostgreSQL database AND
  * Hibernate validate passed (a successful @SpringBootTest boot with
  * {@code ddl-auto=validate} IS the validate proof — every JPA entity was
  * checked against the migrated schema before this test ran).
@@ -17,12 +17,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FlywayMigrationIntegrationTest extends IntegrationTestBase {
 
     @Test
-    void allEightMigrationsAppliedSuccessfully() {
+    void allNineMigrationsAppliedSuccessfully() {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT version, description, success FROM flyway_schema_history ORDER BY version");
 
         assertThat(rows).extracting(r -> r.get("version"))
-                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
         assertThat(rows).allSatisfy(r -> assertThat(r.get("success")).isEqualTo(true));
     }
 
