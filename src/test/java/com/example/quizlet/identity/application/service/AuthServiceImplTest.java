@@ -1,15 +1,21 @@
 package com.example.quizlet.identity.application.service;
 
 import com.example.quizlet.identity.application.dto.AuthResponse;
+import com.example.quizlet.identity.application.dto.GoogleLoginRequest;
 import com.example.quizlet.identity.application.dto.LoginRequest;
 import com.example.quizlet.identity.application.dto.RegisterRequest;
 import com.example.quizlet.identity.application.dto.TokenRefreshRequest;
 import com.example.quizlet.identity.application.port.out.CredentialsVerifier;
+import com.example.quizlet.identity.application.port.out.GoogleTokenVerifier;
+import com.example.quizlet.identity.application.port.out.GoogleUserInfo;
+import com.example.quizlet.identity.application.port.out.IdentityRepository;
 import com.example.quizlet.identity.application.port.out.PasswordHasher;
 import com.example.quizlet.identity.application.port.out.TokenIssuer;
 import com.example.quizlet.identity.application.port.out.UserRepository;
+import com.example.quizlet.identity.domain.model.AuthProvider;
 import com.example.quizlet.identity.domain.model.Role;
 import com.example.quizlet.identity.domain.model.User;
+import com.example.quizlet.identity.domain.model.UserIdentity;
 import com.example.quizlet.shared.domain.exception.DuplicateResourceException;
 import com.example.quizlet.shared.domain.exception.InvalidCredentialsException;
 import org.junit.jupiter.api.DisplayName;
@@ -18,6 +24,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Optional;
 
@@ -27,9 +36,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 /**
- * Unit tests for {@link AuthServiceImpl} focused on the refresh-token feature:
- * token-pair issuance on register/login, refresh delegation, logout delegation,
- * and the uniform-error login contract.
+ * Unit tests for {@link AuthServiceImpl}: token-pair issuance on
+ * register/login, refresh delegation, logout delegation, the uniform-error
+ * login contract, and the Google sign-in use case (mocked ports — no network).
  */
 @ExtendWith(MockitoExtension.class)
 class AuthServiceImplTest {
@@ -41,6 +50,10 @@ class AuthServiceImplTest {
     @Mock
     private UserRepository userRepository;
     @Mock
+    private IdentityRepository identityRepository;
+    @Mock
+    private GoogleTokenVerifier googleTokenVerifier;
+    @Mock
     private PasswordHasher passwordHasher;
     @Mock
     private CredentialsVerifier credentialsVerifier;
@@ -48,6 +61,8 @@ class AuthServiceImplTest {
     private TokenIssuer tokenIssuer;
     @Mock
     private RefreshTokenService refreshTokenService;
+    @Mock
+    private TransactionTemplate transactionTemplate;
 
     @InjectMocks
     private AuthServiceImpl service;
@@ -57,6 +72,14 @@ class AuthServiceImplTest {
             .username("dung")
             .email("dung@test.io")
             .password("bcrypt-hash")
+            .role(Role.ROLE_USER)
+            .build();
+
+    private final User googleUser = User.builder()
+            .id(USER_ID)
+            .username("dung")
+            .email("dung@test.io")
+            .password(null)
             .role(Role.ROLE_USER)
             .build();
 
@@ -171,5 +194,149 @@ class AuthServiceImplTest {
                 new RegisterRequest("dung", "dung@test.io", "secret123")))
                 .isInstanceOf(DuplicateResourceException.class);
         verify(refreshTokenService, never()).issue(any());
+    }
+
+    // ---------- no-password (external) users can never log in ----------
+
+    @Test
+    @DisplayName("login: password-null (Google-created) user → 401, verifier never called")
+    void loginNullPasswordUserRejected() {
+        when(userRepository.findByUsername("dung")).thenReturn(Optional.of(googleUser));
+
+        assertThatThrownBy(() -> service.login(new LoginRequest("dung", "anything")))
+                .isInstanceOf(InvalidCredentialsException.class)
+                .hasMessage("Invalid username or password");
+        verify(credentialsVerifier, never()).verify(any(), any());
+        verify(refreshTokenService, never()).issue(any());
+    }
+
+    // ---------- Google sign-in ----------
+
+    private void stubTokensFor(User u) {
+        when(tokenIssuer.generateToken(u)).thenReturn(ACCESS);
+        when(refreshTokenService.issue(u)).thenReturn(REFRESH);
+    }
+
+    private void stubCreatePath() {
+        // Runs the create-callback (the service passes it to TransactionTemplate).
+        when(transactionTemplate.execute(any()))
+                .thenAnswer(inv -> ((TransactionCallback<AuthResponse>) inv.getArgument(0)).doInTransaction(null));
+    }
+
+    @Test
+    @DisplayName("googleLogin: first login creates user (null password) + identity, issues tokens")
+    void googleFirstLoginCreatesUserAndIdentity() {
+        GoogleUserInfo info = new GoogleUserInfo("g-sub-1", "new@gmail.com", true, "New User");
+        when(googleTokenVerifier.verify("id-token")).thenReturn(info);
+        when(identityRepository.findByProviderAndSubject(AuthProvider.GOOGLE, "g-sub-1"))
+                .thenReturn(Optional.empty());
+        when(userRepository.existsByEmailIgnoreCase("new@gmail.com")).thenReturn(false);
+        when(userRepository.existsByUsernameIgnoreCase(any())).thenReturn(false);
+        User created = User.builder().id(99L).username("new") // local part of new@gmail.com
+                .email("new@gmail.com").password(null).role(Role.ROLE_USER).build();
+        when(userRepository.save(any(User.class))).thenReturn(created);
+        stubCreatePath();
+        stubTokensFor(created);
+
+        AuthResponse response = service.googleLogin(new GoogleLoginRequest("id-token"));
+
+        assertThat(response.accessToken()).isEqualTo(ACCESS);
+        assertThat(response.refreshToken()).isEqualTo(REFRESH);
+        assertThat(response.id()).isEqualTo(99L);
+        verify(userRepository).save(any(User.class));
+        verify(identityRepository).save(any(UserIdentity.class));
+    }
+
+    @Test
+    @DisplayName("googleLogin: same subject again → same user, no new user/identity rows")
+    void googleSecondLoginReturnsSameUser() {
+        GoogleUserInfo info = new GoogleUserInfo("g-sub-1", "new@gmail.com", true, "New User");
+        when(googleTokenVerifier.verify("id-token")).thenReturn(info);
+        when(identityRepository.findByProviderAndSubject(AuthProvider.GOOGLE, "g-sub-1"))
+                .thenReturn(Optional.of(UserIdentity.link(AuthProvider.GOOGLE, "g-sub-1", USER_ID)));
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(googleUser));
+        stubTokensFor(googleUser);
+
+        AuthResponse response = service.googleLogin(new GoogleLoginRequest("id-token"));
+
+        assertThat(response.id()).isEqualTo(USER_ID);
+        verify(userRepository, never()).save(any(User.class));
+        verify(identityRepository, never()).save(any(UserIdentity.class));
+        verify(transactionTemplate, never()).execute(any());
+    }
+
+    @Test
+    @DisplayName("googleLogin: any verification failure → 401, nothing persisted")
+    void googleVerificationFailureThrows() {
+        when(googleTokenVerifier.verify("bad-token"))
+                .thenThrow(new InvalidCredentialsException("Invalid Google token"));
+
+        assertThatThrownBy(() -> service.googleLogin(new GoogleLoginRequest("bad-token")))
+                .isInstanceOf(InvalidCredentialsException.class);
+        verify(userRepository, never()).save(any(User.class));
+        verify(identityRepository, never()).save(any(UserIdentity.class));
+        verify(refreshTokenService, never()).issue(any());
+    }
+
+    @Test
+    @DisplayName("googleLogin: token email belongs to a local account → 409, no merge")
+    void googleEmailCollisionReturns409() {
+        GoogleUserInfo info = new GoogleUserInfo("g-sub-2", "dung@test.io", true, "Dung");
+        when(googleTokenVerifier.verify("id-token")).thenReturn(info);
+        when(identityRepository.findByProviderAndSubject(AuthProvider.GOOGLE, "g-sub-2"))
+                .thenReturn(Optional.empty());
+        when(userRepository.existsByEmailIgnoreCase("dung@test.io")).thenReturn(true);
+        when(transactionTemplate.execute(any()))
+                .thenAnswer(inv -> ((TransactionCallback<AuthResponse>) inv.getArgument(0)).doInTransaction(null));
+
+        assertThatThrownBy(() -> service.googleLogin(new GoogleLoginRequest("id-token")))
+                .isInstanceOf(DuplicateResourceException.class);
+        verify(userRepository, never()).save(any(User.class));
+        verify(identityRepository, never()).save(any(UserIdentity.class));
+    }
+
+    @Test
+    @DisplayName("googleLogin: username collision → suffixed candidate is used")
+    void googleUsernameCollisionAppendsSuffix() {
+        GoogleUserInfo info = new GoogleUserInfo("g-sub-3", "dung@gmail.com", true, "Dung G");
+        when(googleTokenVerifier.verify("id-token")).thenReturn(info);
+        when(identityRepository.findByProviderAndSubject(AuthProvider.GOOGLE, "g-sub-3"))
+                .thenReturn(Optional.empty());
+        when(userRepository.existsByEmailIgnoreCase("dung@gmail.com")).thenReturn(false);
+        // The base candidate collides; any suffixed retry is free.
+        when(userRepository.existsByUsernameIgnoreCase(any(String.class))).thenAnswer(inv ->
+                inv.getArgument(0).equals("dung"));
+        User created = User.builder().id(100L).username("dung1234")
+                .email("dung@gmail.com").password(null).role(Role.ROLE_USER).build();
+        when(userRepository.save(any(User.class))).thenReturn(created);
+        stubCreatePath();
+        stubTokensFor(created);
+
+        AuthResponse response = service.googleLogin(new GoogleLoginRequest("id-token"));
+
+        org.mockito.ArgumentCaptor<User> captor = org.mockito.ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(captor.capture());
+        // Base "dung" taken → retried candidate is base + 4 random digits.
+        assertThat(captor.getValue().getUsername()).matches("dung\\d{4}");
+        assertThat(captor.getValue().getPassword()).isNull();
+    }
+
+    @Test
+    @DisplayName("googleLogin: concurrent first-login race lost → retry lookup issues tokens")
+    void googleRaceLostRetriesLookup() {
+        GoogleUserInfo info = new GoogleUserInfo("g-sub-1", "new@gmail.com", true, "New User");
+        when(googleTokenVerifier.verify("id-token")).thenReturn(info);
+        when(identityRepository.findByProviderAndSubject(AuthProvider.GOOGLE, "g-sub-1"))
+                .thenReturn(Optional.empty())                       // first lookup: new user
+                .thenReturn(Optional.of(UserIdentity.link(AuthProvider.GOOGLE, "g-sub-1", USER_ID))); // retry
+        when(transactionTemplate.execute(any()))
+                .thenThrow(new DataIntegrityViolationException("uk_user_identities_provider_subject"));
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(googleUser));
+        stubTokensFor(googleUser);
+
+        AuthResponse response = service.googleLogin(new GoogleLoginRequest("id-token"));
+
+        assertThat(response.id()).isEqualTo(USER_ID);
+        verify(userRepository, never()).save(any(User.class));
     }
 }

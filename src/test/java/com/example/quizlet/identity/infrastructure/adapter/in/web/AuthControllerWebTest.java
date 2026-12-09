@@ -207,4 +207,89 @@ class AuthControllerWebTest {
                                 """))
                 .andExpect(status().isOk());
     }
+
+    // ---------- Google sign-in ----------
+
+    @Test
+    void google_ok_200_sameTokenPairShape() throws Exception {
+        when(authService.googleLogin(any())).thenReturn(sampleResponse());
+
+        mockMvc.perform(post("/api/auth/google").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"idToken":"valid-google-id-token"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("acc.jwt"))
+                .andExpect(jsonPath("$.refreshToken").value("ref.token"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.id").value(1))
+                .andExpect(jsonPath("$.username").value("alice"))
+                .andExpect(jsonPath("$.email").value("alice@test.io"))
+                .andExpect(jsonPath("$.role").value("ROLE_USER"));
+    }
+
+    @Test
+    void google_anonymous_allowed_byPermitAll() throws Exception {
+        // /api/auth/** is permitAll — no Bearer header, request reaches the controller.
+        when(authService.googleLogin(any())).thenReturn(sampleResponse());
+
+        mockMvc.perform(post("/api/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"idToken":"valid-google-id-token"}
+                                """))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void google_verificationFailure_uniform401() throws Exception {
+        when(authService.googleLogin(any()))
+                .thenThrow(new InvalidCredentialsException("Invalid Google token"));
+
+        mockMvc.perform(post("/api/auth/google").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"idToken":"tampered-token"}
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.error").value("Unauthorized"))
+                // GlobalExceptionHandler rewrites every InvalidCredentialsException
+                // to the same fixed message — no oracle about WHY it failed.
+                .andExpect(jsonPath("$.message").value("Invalid username or password"))
+                .andExpect(jsonPath("$.path").value("/api/auth/google"));
+    }
+
+    @Test
+    void google_emailCollision_409() throws Exception {
+        when(authService.googleLogin(any()))
+                .thenThrow(new DuplicateResourceException(
+                        "Email already registered. Please sign in with your password."));
+
+        mockMvc.perform(post("/api/auth/google").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"idToken":"token-with-local-email"}
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Conflict"))
+                .andExpect(jsonPath("$.message").value(
+                        "Email already registered. Please sign in with your password."))
+                .andExpect(jsonPath("$.path").value("/api/auth/google"));
+    }
+
+    @Test
+    void google_blankToken_400() throws Exception {
+        mockMvc.perform(post("/api/auth/google").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"idToken":"  "}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.message").value(
+                        "Validation failed: {idToken=must not be blank}"));
+    }
 }
