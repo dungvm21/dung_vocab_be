@@ -439,6 +439,7 @@ Errors: `401` on **any** verification failure (uniform body, no reason detail) �
 | GET | `/api/decks/favorites` | Bearer | Caller's favorited decks, most recently favorited first, paged | 200 | 401 |
 | POST | `/api/decks/{id}/favorite` | Bearer | Toggle favorite on a **viewable** deck (public or own); returns `{ deckId, favorited }` — state after the toggle. Idempotent row-level storage (`deck_favorites`, V10); foreign private deck hides as 404 | 200 | 401, 404 |
 | POST | `/api/decks` | Bearer | Create deck owned by caller | 201 + `Location` | 400, 401 |
+| POST | `/api/decks/{id}/fork` | Bearer | **Fork** any **viewable** deck (public, or caller's own private) into a NEW private deck owned by the caller — title/description/category and **all cards copied** (fresh ids, same order); `isPublic=false`, fresh `createdAt`; `favorited=false`. Source deck untouched, no linkage (no progress/favorites copied). Study/review progress starts fresh. See [features/fork-decks.md](features/fork-decks.md) | 201 + `Location` | 401, 404 (missing **or** hidden private) |
 | PUT | `/api/decks/{id}` | Bearer | Full update | 200 | 400, 401, 403 (not owner), 404 |
 | DELETE | `/api/decks/{id}` | Bearer | Delete deck; ON DELETE CASCADE removes its cards **and every user's study rows for them** (`card_progress`, `study_attempts`, `user_card_progress`). Distinct learners (any mode, owner excluded) receive a "deck deleted" email after commit | 204 | 401, 403, 404 |
 

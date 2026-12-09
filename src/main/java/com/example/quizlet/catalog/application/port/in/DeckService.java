@@ -28,6 +28,13 @@ public interface DeckService {
     /** Creates a deck owned by the caller. */
     DeckResponse create(DeckRequest request, Long userId);
 
+    /**
+     * Forks any viewable deck (public, or the caller's own private one) into
+     * a NEW private deck owned by the caller, copying all cards. The source
+     * deck is never modified. Unknown/hidden decks are 404.
+     */
+    DeckResponse fork(Long deckId, Long userId);
+
     /** Full update. Owner only (else 403). */
     DeckResponse update(Long id, DeckRequest request, Long userId);
 

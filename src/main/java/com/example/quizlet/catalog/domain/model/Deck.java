@@ -55,6 +55,33 @@ public class Deck {
                 .build();
     }
 
+    /**
+     * Creates a private fork of a source deck for the given creator: a brand
+     * new aggregate (null id), always {@code isPublic = false}, fresh
+     * timestamp, and the source cards copied WITHOUT ids or deckId (fresh
+     * identity is issued on insert; the copy never references the source).
+     * The source deck is not modified.
+     */
+    public static Deck fork(Deck source, Long newCreatorId, Instant now) {
+        Deck copy = Deck.builder()
+                .title(source.getTitle())
+                .description(source.getDescription())
+                .category(source.getCategory())
+                .creatorId(newCreatorId)
+                .createdAt(now)
+                .isPublic(false)
+                .cards(new ArrayList<>())
+                .build();
+        for (Card card : source.getCards()) {
+            copy.cards.add(Card.builder()
+                    .term(card.getTerm())
+                    .definition(card.getDefinition())
+                    .hint(card.getHint())
+                    .build());
+        }
+        return copy;
+    }
+
     /** Anyone may read public decks; private decks only their owner. */
     public boolean isViewableBy(Long userId) {
         return isPublic || isOwnedBy(userId);

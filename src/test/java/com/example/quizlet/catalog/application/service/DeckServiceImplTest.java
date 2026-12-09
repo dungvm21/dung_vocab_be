@@ -256,6 +256,76 @@ class DeckServiceImplTest {
         verifyNoInteractions(favoriteStore);
     }
 
+    // ---------- fork ----------
+
+    @Test
+    @DisplayName("fork: viewable public deck → private copy saved once (cards ride the cascade), favorited=false")
+    void forkSavesPrivateCopyViaCascade() {
+        Deck source = Deck.builder()
+                .id(DECK_ID)
+                .title("Animals")
+                .description("D")
+                .category("C")
+                .creatorId(OWNER_ID)
+                .creatorUsername("owner")
+                .isPublic(true)
+                .cards(new ArrayList<>(List.of(card(100L), card(101L))))
+                .build();
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.of(source));
+        // Adapter semantics: save returns the persisted aggregate (fresh id, real creator username).
+        when(deckRepository.save(any(Deck.class))).thenAnswer(inv -> {
+            Deck copy = inv.getArgument(0);
+            return Deck.builder()
+                    .id(99L)
+                    .title(copy.getTitle())
+                    .description(copy.getDescription())
+                    .category(copy.getCategory())
+                    .creatorId(copy.getCreatorId())
+                    .creatorUsername("learner")
+                    .createdAt(copy.getCreatedAt())
+                    .isPublic(copy.isPublic())
+                    .cards(copy.getCards())
+                    .build();
+        });
+
+        DeckResponse response = service.fork(DECK_ID, LEARNER_ID);
+
+        assertThat(response.id()).isEqualTo(99L);
+        assertThat(response.isPublic()).isFalse();
+        assertThat(response.creatorId()).isEqualTo(LEARNER_ID);
+        assertThat(response.favorited()).isFalse();
+
+        ArgumentCaptor<Deck> captor = ArgumentCaptor.forClass(Deck.class);
+        verify(deckRepository).save(captor.capture());
+        Deck persisted = captor.getValue();
+        assertThat(persisted.getId()).isNull();
+        assertThat(persisted.isPublic()).isFalse();
+        assertThat(persisted.getCreatorId()).isEqualTo(LEARNER_ID);
+        assertThat(persisted.getCards()).extracting(Card::getId).containsOnlyNulls();
+        assertThat(persisted.getCards()).extracting(Card::getTerm)
+                .containsExactly("t", "t"); // card(100L) and card(101L) both use term "t"
+    }
+
+    @Test
+    @DisplayName("fork: hidden private deck of another user → 404, nothing saved")
+    void forkHiddenPrivateDeck404() {
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.of(deck("owner")));
+
+        assertThatThrownBy(() -> service.fork(DECK_ID, LEARNER_ID))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(deckRepository, never()).save(any(Deck.class));
+    }
+
+    @Test
+    @DisplayName("fork: unknown deck → 404, nothing saved")
+    void forkUnknownDeck404() {
+        when(deckRepository.findById(DECK_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.fork(DECK_ID, LEARNER_ID))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(deckRepository, never()).save(any(Deck.class));
+    }
+
     // ---------- helpers ----------
 
     private Deck publicDeck() {
