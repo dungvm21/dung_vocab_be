@@ -1,6 +1,7 @@
 package com.example.quizlet.identity.infrastructure.adapter.in.web;
 
 import com.example.quizlet.identity.application.dto.AuthResponse;
+import com.example.quizlet.identity.application.dto.GoogleLoginRequest;
 import com.example.quizlet.identity.application.dto.LoginRequest;
 import com.example.quizlet.identity.application.dto.RegisterRequest;
 import com.example.quizlet.identity.application.dto.TokenRefreshRequest;
@@ -15,8 +16,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Authentication endpoints: registration, login, token refresh and logout.
- * All routes are public (permitAll) — the refresh token itself is the credential.
+ * Authentication endpoints: registration, login, Google sign-in, token
+ * refresh and logout. All routes are public (permitAll) — the refresh token
+ * itself is the credential.
  */
 @RestController
 @RequestMapping("/api/auth")
@@ -34,6 +36,12 @@ public class AuthController {
     @PostMapping("/login")
     public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
         return ResponseEntity.ok(authService.login(request));
+    }
+
+    /** Verifies the Google ID token and issues the standard token pair (auto-creates the user on first login). */
+    @PostMapping("/google")
+    public ResponseEntity<AuthResponse> google(@Valid @RequestBody GoogleLoginRequest request) {
+        return ResponseEntity.ok(authService.googleLogin(request));
     }
 
     /** Exchanges a valid refresh token for a fresh token pair (rotation: old one burnt). */

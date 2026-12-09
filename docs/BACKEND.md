@@ -211,16 +211,28 @@ users 1 ────────< refresh_tokens
 
 ### Tables
 
-**`users`** (V1)
+**`users`** (V1, amended by V11)
 
 | Column | Type | Constraints |
 |---|---|---|
 | id | BIGINT IDENTITY | PK |
 | username | VARCHAR(50) | NOT NULL, UNIQUE (`uk_users_username`) |
 | email | VARCHAR(100) | NOT NULL, UNIQUE (`uk_users_email`) |
-| password | VARCHAR(255) | NOT NULL — BCrypt hash, never raw |
+| password | VARCHAR(255) | nullable since V11 — BCrypt hash, never raw; **NULL for external-identity users** (Google sign-in), whose login attempts always 401 |
 | role | VARCHAR(20) | NOT NULL — `ROLE_USER` / `ROLE_ADMIN` (stored as string) |
 | created_at | TIMESTAMPTZ | NOT NULL |
+
+**`user_identities`** (V11 — external sign-in links)
+
+| Column | Type | Constraints |
+|---|---|---|
+| id | BIGINT IDENTITY | PK |
+| user_id | BIGINT | NOT NULL, FK → `users(id)` ON DELETE CASCADE (`fk_identity_user`) |
+| provider | VARCHAR(20) | NOT NULL — `GOOGLE` |
+| provider_subject | VARCHAR(255) | NOT NULL — Google `sub` claim, the stable login key (email never links accounts) |
+| created_at | TIMESTAMPTZ | NOT NULL |
+
+Constraints: UNIQUE (`uk_user_identities_provider_subject`) on (provider, provider_subject); index `idx_user_identities_user_id`.
 
 **`decks`** (V2)
 
@@ -287,6 +299,7 @@ Index: `idx_refresh_user_id (user_id)`. Full mechanics (rotation, reuse detectio
   8. `V8__add_on_delete_cascade_to_study_fks.sql` — recreates `fk_progress_card`, `fk_attempt_card`, `fk_attempt_deck`, `fk_attempt_selected`, `fk_ucp_card` with `ON DELETE CASCADE` so deck/card deletion sweeps all dependent study rows
   9. `V9__seed_starter_decks.sql` — seeds starter decks + cards for new users in public mode
   10. `V10__create_deck_favorites.sql` — per-user deck bookmarks (`deck_favorites`, UNIQUE (user_id, deck_id), ON DELETE CASCADE on user + deck)
+  11. `V11__google_sign_in_user_identities.sql` — Google sign-in: `users.password` becomes nullable (external users) + `user_identities` (UNIQUE (provider, provider_subject), ON DELETE CASCADE on user)
 - Never edit an applied migration. Always add a new `V<n>__...sql`.
 - Boot 3.3.4 BOM does **not** manage `spring-boot-starter-flyway` → declare `org.flywaydb:flyway-core` + `flyway-database-postgresql` directly.
 - `baseline-on-migrate=false` (clean dev DB; set true only when adopting Flyway on an existing DB).
@@ -389,6 +402,16 @@ Validation: username 3–50, email valid ≤ 100, password 8–100.
 { "usernameOrEmail": "dung", "password": "secret123" }
 // response: same shape as register
 ```
+
+**POST `/api/auth/google`** → `200 OK` — Google sign-in. The frontend obtains an ID token (Sign in with Google) and sends it; the backend fully verifies it (Google signature, issuer, audience = our OAuth client id, expiry, `email_verified`), then issues the **same token pair** as login/register. First login with a new Google account auto-creates the user (no local password — `/api/auth/login` always 401s for such users).
+
+```json
+// request
+{ "idToken": "<Google ID token>" }
+// response: same shape as register (accessToken + refreshToken + user info)
+```
+
+Errors: `401` on **any** verification failure (uniform body, no reason detail) · `409` when the token's email belongs to an existing **local** account (no auto-merge — sign in with your password instead) · `400` blank idToken. Accounts are identified by the Google `sub` claim, never by email. Username is generated from the email local part (collision-safe). Config: `GOOGLE_CLIENT_ID` env var — blank disables the endpoint (401).
 
 **POST `/api/auth/refresh`** → `200 OK` with a **new token pair** (old refresh token burnt — single-use rotation; replaying it → 401 and revokes all the user's refresh tokens)
 

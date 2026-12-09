@@ -22,7 +22,11 @@ public class User {
 
     private final String email;
 
-    /** BCrypt hash — never store or expose the raw password. */
+    /**
+     * BCrypt hash — never store or expose the raw password.
+     * Null for users created via an external identity provider (no local
+     * password; the login path rejects them before any hash comparison).
+     */
     private final String password;
 
     private final Role role;
@@ -38,6 +42,20 @@ public class User {
                 .username(username)
                 .email(email)
                 .password(passwordHash)
+                .role(Role.ROLE_USER)
+                .createdAt(Instant.now())
+                .build();
+    }
+
+    /**
+     * Creates a user from an external identity provider (e.g. Google sign-in).
+     * No local password — password-based login is impossible for this user.
+     */
+    public static User registerExternal(String username, String email) {
+        return User.builder()
+                .username(username)
+                .email(email)
+                .password(null)
                 .role(Role.ROLE_USER)
                 .createdAt(Instant.now())
                 .build();
