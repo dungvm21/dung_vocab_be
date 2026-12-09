@@ -24,3 +24,7 @@ bin/
 # ---- Logs & temp ----
 *.log
 *.tmp
+
+# ---- Production secrets (docs/DEPLOYMENT.md §9) ----
+.env.prod
+docker/.env.prod

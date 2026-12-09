@@ -1,0 +1,58 @@
+# Production stack for quizlet-fake.
+#
+# Usage (on the VPS, from the docker/ directory):
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+#
+# Requires a .env.prod file next to this one (NOT committed — see
+# docs/DEPLOYMENT.md §9):
+#   POSTGRES_USER=...
+#   POSTGRES_PASSWORD=...
+#   JWT_SECRET=...
+#   GOOGLE_CLIENT_ID=...
+#   CORS_ALLOWED_ORIGINS=https://newworldday.com
+#
+# Security posture:
+#   - Postgres publishes NO port — reachable only inside the compose network.
+#   - API is published to 127.0.0.1 only — nginx (TLS terminator) proxies to it;
+#     the internet cannot reach :8081 directly.
+#   - Both services restart on boot (restart: unless-stopped).
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: quizlet-postgres-prod
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: quizlet_fake
+    volumes:
+      - postgres_data_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d quizlet_fake"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    # NOTE: no "ports:" on purpose. For manual inspection:
+    #   docker exec -it quizlet-postgres-prod psql -U <user> -d quizlet_fake
+
+  api:
+    image: quizlet-api:latest
+    container_name: quizlet-api-prod
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://newworldday.com}
+    ports:
+      - "127.0.0.1:8081:8081"
+    restart: unless-stopped
+
+volumes:
+  postgres_data_prod:
