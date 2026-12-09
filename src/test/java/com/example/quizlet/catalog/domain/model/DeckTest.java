@@ -116,4 +116,72 @@ class DeckTest {
         assertThat(deck.getCreatedAt()).isEqualTo(NOW);
         assertThat(deck.getCards()).isEmpty();
     }
+
+    // ---- fork ----
+
+    private static final Instant FORK_TIME = Instant.parse("2026-12-09T00:00:00Z");
+
+    private Deck deckWithCards(boolean isPublic) {
+        return Deck.builder()
+                .id(10L)
+                .title("Animals")
+                .description("D")
+                .category("C")
+                .creatorId(OWNER_ID)
+                .creatorUsername("owner")
+                .isPublic(isPublic)
+                .createdAt(NOW)
+                .cards(new java.util.ArrayList<>(List.of(
+                        Card.builder().id(1L).deckId(10L).term("cat").definition("miao").hint("pet").build(),
+                        Card.builder().id(2L).deckId(10L).term("dog").definition("woof").build())))
+                .build();
+    }
+
+    @Test
+    @DisplayName("fork: new aggregate — null id, private, caller-owned, fresh createdAt, cards copied id-less in order")
+    void forkCreatesIndependentPrivateCopy() {
+        Deck source = deckWithCards(true);
+
+        Deck copy = Deck.fork(source, STRANGER_ID, FORK_TIME);
+
+        assertThat(copy.getId()).isNull();
+        assertThat(copy.isPublic()).isFalse();
+        assertThat(copy.getCreatorId()).isEqualTo(STRANGER_ID);
+        assertThat(copy.getCreatedAt()).isEqualTo(FORK_TIME);
+        assertThat(copy.getTitle()).isEqualTo("Animals");
+        assertThat(copy.getDescription()).isEqualTo("D");
+        assertThat(copy.getCategory()).isEqualTo("C");
+        assertThat(copy.getCards()).extracting(Card::getTerm, Card::getDefinition, Card::getHint)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("cat", "miao", "pet"),
+                        org.assertj.core.groups.Tuple.tuple("dog", "woof", null));
+        assertThat(copy.getCards()).extracting(Card::getId)
+                .containsOnlyNulls();
+        assertThat(copy.getCards()).extracting(Card::getDeckId)
+                .containsOnlyNulls();
+    }
+
+    @Test
+    @DisplayName("fork: source deck is never modified")
+    void forkLeavesSourceUntouched() {
+        Deck source = deckWithCards(true);
+
+        Deck.fork(source, STRANGER_ID, FORK_TIME);
+
+        assertThat(source.getId()).isEqualTo(10L);
+        assertThat(source.isPublic()).isTrue();
+        assertThat(source.getCreatorId()).isEqualTo(OWNER_ID);
+        assertThat(source.getCreatedAt()).isEqualTo(NOW);
+        assertThat(source.getCards()).extracting(Card::getId).containsExactly(1L, 2L);
+        assertThat(source.getCards()).extracting(Card::getDeckId).containsExactly(10L, 10L);
+    }
+
+    @Test
+    @DisplayName("fork: empty deck forks to an empty private deck")
+    void forkOfEmptyDeckStaysEmpty() {
+        Deck copy = Deck.fork(deck(true), STRANGER_ID, FORK_TIME);
+
+        assertThat(copy.getCards()).isEmpty();
+        assertThat(copy.isPublic()).isFalse();
+    }
 }

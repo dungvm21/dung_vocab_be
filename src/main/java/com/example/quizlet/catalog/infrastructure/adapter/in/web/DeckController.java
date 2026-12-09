@@ -23,7 +23,7 @@ import java.net.URI;
  * Deck endpoints (inbound web adapter).
  *
  * Public (no auth):  GET /api/decks/search, GET /api/decks/{id}
- * Authenticated:     POST /api/decks, GET /api/decks/me,
+ * Authenticated:     POST /api/decks, POST /api/decks/{id}/fork, GET /api/decks/me,
  *                    GET /api/decks/favorites, POST /api/decks/{id}/favorite,
  *                    PUT/DELETE /api/decks/{id}
  */
@@ -86,6 +86,20 @@ public class DeckController {
         DeckResponse created = deckService.create(request, currentUser.getUserId());
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
                 .path("/{id}").buildAndExpand(created.id()).toUri();
+        return ResponseEntity.status(HttpStatus.CREATED).location(location).body(created);
+    }
+
+    /**
+     * Forks a viewable deck (public, or the caller's own private one) into a
+     * new private deck owned by the caller — all cards copied, the source
+     * deck untouched. 404 for unknown or hidden private decks.
+     */
+    @PostMapping("/{id}/fork")
+    public ResponseEntity<DeckResponse> fork(@PathVariable Long id,
+                                             @AuthenticationPrincipal UserPrincipal currentUser) {
+        DeckResponse created = deckService.fork(id, currentUser.getUserId());
+        URI location = ServletUriComponentsBuilder.fromCurrentContextPath()
+                .path("/api/decks/{id}").buildAndExpand(created.id()).toUri();
         return ResponseEntity.status(HttpStatus.CREATED).location(location).body(created);
     }
 

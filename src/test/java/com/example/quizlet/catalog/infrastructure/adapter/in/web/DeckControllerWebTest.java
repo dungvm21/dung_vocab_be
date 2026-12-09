@@ -278,6 +278,40 @@ class DeckControllerWebTest {
                 .andExpect(jsonPath("$.totalElements").value(1));
     }
 
+    // ---------- fork ----------
+
+    @Test
+    void fork_201_locationHeader_privateCopyShape() throws Exception {
+        when(deckService.fork(42L, 7L)).thenReturn(
+                new DeckResponse(57L, "Animals", "D", "C", false, 7L, "user7",
+                        Instant.parse("2025-01-01T00:00:00Z"), false));
+
+        mockMvc.perform(post("/api/decks/42/fork").with(authentication(auth(7L))).with(csrf()))
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Location", "http://localhost/api/decks/57"))
+                .andExpect(jsonPath("$.id").value(57))
+                .andExpect(jsonPath("$.title").value("Animals"))
+                .andExpect(jsonPath("$.isPublic").value(false))
+                .andExpect(jsonPath("$.favorited").value(false));
+    }
+
+    @Test
+    void fork_anon_403() throws Exception {
+        mockMvc.perform(post("/api/decks/42/fork").with(csrf()))
+                .andExpect(status().isForbidden())
+                .andExpect(content().string(""));
+    }
+
+    @Test
+    void fork_hiddenDeck_404() throws Exception {
+        when(deckService.fork(43L, 7L)).thenThrow(new ResourceNotFoundException("Deck not found"));
+
+        mockMvc.perform(post("/api/decks/43/fork").with(authentication(auth(7L))).with(csrf()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.path").value("/api/decks/43/fork"));
+    }
+
     @Test
     void getById_authenticated_favoritedFlagPresent() throws Exception {
         when(deckService.getById(eq(42L), eq(7L)))

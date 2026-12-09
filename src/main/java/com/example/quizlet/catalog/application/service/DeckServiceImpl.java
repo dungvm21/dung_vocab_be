@@ -90,6 +90,20 @@ public class DeckServiceImpl implements DeckService {
     }
 
     /**
+     * Forks a viewable deck into a new private deck owned by the caller.
+     * {@code loadViewable} enforces the 404-on-hidden rule; the copy is a
+     * plain new aggregate, so the cards ride the insert cascade (one save).
+     * A fresh deck can never be favorited — the flag is constant false.
+     */
+    @Override
+    @Transactional
+    public DeckResponse fork(Long deckId, Long userId) {
+        Deck source = loadViewable(deckId, userId);
+        Deck copy = deckRepository.save(Deck.fork(source, userId, Instant.now()));
+        return DeckResponse.from(copy, false);
+    }
+
+    /**
      * Updates a deck. Only the owner may update it.
      */
     @Override
