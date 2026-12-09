@@ -3,11 +3,13 @@ package com.example.quizlet.identity.infrastructure.config;
 import com.example.quizlet.identity.infrastructure.adapter.out.security.AppUserDetailsService;
 import com.example.quizlet.identity.infrastructure.adapter.out.security.JwtAuthenticationFilter;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -43,7 +45,7 @@ public class SecurityConfig {
                                                    JwtAuthenticationFilter jwtAuthenticationFilter) throws Exception {
         http
                 .csrf(csrf -> csrf.disable()) // Stateless API — no cookies, no CSRF surface.
-                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                .cors(Customizer.withDefaults()) // picks up the corsConfigurationSource bean below
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         // Registration & login are open.
@@ -84,12 +86,24 @@ public class SecurityConfig {
     }
 
     /**
-     * Permissive CORS for development; restrict allowed origins in production.
+     * CORS restricted to explicit origins (exact scheme + host, no trailing
+     * slash). Browsers reject a wildcard origin on credentialed requests, and
+     * a wildcard is not a valid production posture anyway.
+     *
+     * <p>The list is injected as a method parameter (like the JWT filter
+     * above) — {@code @Value} on a field would not survive Lombok's
+     * {@code @RequiredArgsConstructor} constructor wiring. Comma-separated
+     * values in the property become list elements.
+     *
+     * <p>Dev default: {@code http://localhost:4200} (Angular dev server).
+     * Production sets {@code app.cors.allowed-origins} via the {@code prod}
+     * profile (application-prod.properties → CORS_ALLOWED_ORIGINS env var).
      */
     @Bean
-    public CorsConfigurationSource corsConfigurationSource() {
+    public CorsConfigurationSource corsConfigurationSource(
+            @Value("${app.cors.allowed-origins:http://localhost:4200}") List<String> allowedOrigins) {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(List.of("*"));
+        configuration.setAllowedOrigins(allowedOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("*"));
         configuration.setAllowCredentials(true);
